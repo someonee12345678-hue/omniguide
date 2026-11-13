@@ -1,0 +1,63 @@
+# Auto-merge gate for OmniGuide. Owner request, 2026-11-13 13:44 America/Vancouver:
+# "I don't want to do pulls or merges ... do it all automatically."
+# Plain software, no AI, no saved secrets: GitHub's short-lived token only.
+# A pull request is merged only when ALL are true:
+#   1. Its "Build and test" check finished green and no other check failed or is running.
+#   2. It doesn't touch .github/ or AGENTS.md (those wait for the owner).
+#   3. No open issue whose title starts with STOP, and no STOP file on main.
+#   4. Not a draft, no "hold" label, from this repository, and GitHub says it merges cleanly.
+# After a merge it starts "Build and test" on main, which refreshes the "latest" APK release.
+# It never checks out or runs pull request code.
+name: Auto-merge gate
+
+on:
+  workflow_run:
+    workflows: ["Build and test"]
+    types: [completed]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+  contents: write
+  issues: read
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-gate
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Merge pull requests that pass every rule
+        run: |
+          set -euo pipefail
+          if gh api "repos/$REPO/contents/STOP?ref=main" >/dev/null 2>&1; then echo "STOP file on main"; exit 0; fi
+          if gh api "repos/$REPO/issues?state=open&per_page=100" --jq '.[] | select(.pull_request == null) | .title' | grep -q '^STOP'; then echo "STOP issue open"; exit 0; fi
+          merged=0
+          for n in $(gh api "repos/$REPO/pulls?state=open&per_page=50" --jq '.[].number'); do
+            pr=$(gh api "repos/$REPO/pulls/$n")
+            draft=$(jq -r .draft <<<"$pr"); head_repo=$(jq -r .head.repo.full_name <<<"$pr")
+            sha=$(jq -r .head.sha <<<"$pr"); hold=$(jq -r '[.labels[].name] | index("hold") != null' <<<"$pr")
+            if [ "$draft" = true ] || [ "$hold" = true ] || [ "$head_repo" != "$REPO" ]; then echo "#$n skipped (draft, hold or fork)"; continue; fi
+            if gh api "repos/$REPO/pulls/$n/files?per_page=100" --paginate --jq '.[].filename' | grep -qE '^(\.github/|AGENTS\.md$)'; then echo "#$n touches protected files: waits for the owner"; continue; fi
+            runs=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100")
+            green=$(jq '[.check_runs[] | select(.name=="Build and test" and .conclusion=="success")] | length' <<<"$runs")
+            bad=$(jq '[.check_runs[] | select(.status!="completed" or (.conclusion|IN("success","skipped","neutral")|not))] | length' <<<"$runs")
+            if [ "$green" -lt 1 ] || [ "$bad" -gt 0 ]; then echo "#$n checks not all green yet"; continue; fi
+            state=""
+            for i in 1 2 3; do state=$(gh api "repos/$REPO/pulls/$n" --jq .mergeable_state); [ "$state" != unknown ] && break; sleep 5; done
+            if [ "$state" != clean ] && [ "$state" != unstable ] && [ "$state" != has_hooks ]; then echo "#$n not cleanly mergeable ($state)"; continue; fi
+            gh api -X PUT "repos/$REPO/pulls/$n/merge" -f merge_method=squash -f sha="$sha" >/dev/null
+            gh api -X POST "repos/$REPO/issues/$n/comments" -f body="Merged by the auto-merge gate: checks green, no protected files, no STOP. To undo: revert this pull request." >/dev/null
+            echo "#$n merged"; merged=1
+          done
+          if [ "$merged" = 1 ]; then gh api -X POST "repos/$REPO/actions/workflows/build.yml/dispatches" -f ref=main; fi

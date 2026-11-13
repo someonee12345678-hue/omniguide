@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OmniGuide Security Policy",
+  "version": "1.0.0",
+  "hash": {
+    "algorithm": "SHA-256",
+    "encoding": "hex-lowercase",
+    "canonicalization": "RFC 8785 JSON (JCS), whole numbers only, field 'integrity' excluded",
+    "reference_implementation": "tools/ledger_vectors.py"
+  },
+  "chain": {
+    "rule": "entry.integrity.prev_hash = previous entry's integrity.hash",
+    "genesis_prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "on_break": "quarantine entries after the break; restore from last verified checkpoint"
+  },
+  "ids": {
+    "entry_id": "ULID (sortable by time)",
+    "correlation_id": "OG-<PHASE|APP>-<YYYYMMDD>-<NNN>"
+  },
+  "time": { "store": "UTC ISO-8601", "display": "America/Vancouver" },
+  "writers": {
+    "claude": ["code_change", "decision", "conversation"],
+    "gemini": ["spec", "conversation"],
+    "muse": ["audit", "test_result"],
+    "ci": ["build", "test_result"],
+    "app": ["app_start", "stream_event", "crash", "state_snapshot", "recovery"],
+    "owner": ["approval", "stop"]
+  },
+  "checkpoints": { "every_n_entries": 50, "also_on": ["release", "merge"] },
+  "storage": {
+    "local": "Room + SQLCipher, key wrapped by Android Keystore AES-256-GCM",
+    "remote": "Google Drive folder OmniGuide/ledger, append-only, one file per day",
+    "retention_days": 730
+  },
+  "secrets": { "never_logged": ["oauth_tokens", "api_keys", "signing_keys"] }
+}
