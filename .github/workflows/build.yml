@@ -39,7 +39,7 @@ jobs:
         run: |
           rm -rf build-web && mkdir -p build-web/app build-web/out
           (cd webapp && cp -r index.html appinfo.json icon.png largeIcon.png src ../build-web/app/)
-          npx --yes @webos-tools/cli@3.2.6 ares-package build-web/app -o build-web/out
+          npx --yes -p @webos-tools/cli@3.2.6 ares-package build-web/app -o build-web/out
           cd build-web/out && for f in *.ipk; do cp "$f" OmniGuide_Latest.ipk; done && sha256sum OmniGuide_Latest.ipk | tee OmniGuide_Latest.ipk.sha256 && ls -l
 
       - uses: actions/upload-artifact@v4
@@ -60,15 +60,19 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
 
-      - name: Hash the APK
+      - name: Name and hash the APKs
         run: |
           cd app/build/outputs/apk/debug
-          sha256sum app-debug.apk | tee app-debug.apk.sha256
+          cp app-universal-debug.apk OmniGuide_Latest.apk
+          cp app-armeabi-v7a-debug.apk OmniGuide_Latest_armeabi-v7a.apk
+          cp app-arm64-v8a-debug.apk OmniGuide_Latest_arm64-v8a.apk
+          cp app-x86_64-debug.apk OmniGuide_Latest_x86_64.apk
+          sha256sum OmniGuide_Latest*.apk | tee OmniGuide_Latest_apk.sha256
 
       - uses: actions/upload-artifact@v4
         with:
           name: omniguide-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/app-debug.apk*
+          path: app/build/outputs/apk/debug/OmniGuide_Latest*
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -82,7 +86,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          cp app/build/outputs/apk/debug/app-debug.apk OmniGuide_Latest.apk && sha256sum OmniGuide_Latest.apk > OmniGuide_Latest.apk.sha256
-          gh release create latest OmniGuide_Latest.apk OmniGuide_Latest.apk.sha256 build-web/out/OmniGuide_Latest.ipk build-web/out/OmniGuide_Latest.ipk.sha256 \
+          gh release create latest app/build/outputs/apk/debug/OmniGuide_Latest* build-web/out/OmniGuide_Latest.ipk build-web/out/OmniGuide_Latest.ipk.sha256 \
             --target "$GITHUB_SHA" --title "OmniGuide latest (build ${{ github.run_number }})" \
-            --notes "Built from $GITHUB_SHA. OmniGuide_Latest.apk: Android phones, Android/Google TV, Fire TV. OmniGuide_Latest.ipk: LG webOS TVs (Developer Mode)." --prerelease
+            --notes "Built from $GITHUB_SHA. OmniGuide_Latest.apk works everywhere; the _armeabi-v7a file is smaller for older TVs and Fire TV sticks. OmniGuide_Latest.ipk: LG webOS TVs (Developer Mode)." --prerelease

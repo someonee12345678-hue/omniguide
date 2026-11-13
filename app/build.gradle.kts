@@ -43,6 +43,17 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+
+    // Owner's addendum 2026-11-13: one APK per CPU type, plus a universal one.
+    // armeabi-v7a first: older and budget TVs (Fire TV sticks, Android TV boxes).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
+    }
 }
 
 dependencies {
