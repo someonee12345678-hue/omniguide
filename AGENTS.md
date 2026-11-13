@@ -13,6 +13,15 @@ OmniGuide is an Android app (Kotlin, Jetpack Compose, phone + Android TV). The C
 7. **No region-lock workarounds, no proxies, no DRM or sign-in bypass.** Only channels and titles a service offers in Canada through feeds it publishes.
 8. **No new dependency** unless the batch wording names it.
 
+## The shared web app (`webapp/`)
+
+Owner's spec v2 (2026-11-13): the app's screens are one shared web app that runs on LG webOS (packaged as an .ipk), in any browser, and inside the Android app.
+
+- Plain JavaScript ES modules, no framework, **no npm dependencies** (package.json stays without `dependencies`). It must run on webOS 22 (Chromium 87): ES2020 is fine; nothing newer.
+- Logic goes in pure modules under `webapp/src/` that take their inputs as arguments (fetch, clock, storage are passed in), so `node --test` can test them without a browser. DOM code stays thin.
+- Tests: `webapp/test/<module>.test.js` using `node:test` and `node:assert/strict`. Run `cd webapp && node --test` before opening the pull request; it must pass.
+- Remote control: arrow keys 37–40, OK 13, Back 461 (LG) and 8/27 (browsers), Play 415, Pause 19. Everything must work with arrow keys alone, and with a mouse or touch.
+
 ## Tests
 
 The builder's cloud session can't download Android build tools, so the GitHub check **Build and test** is the test run: it runs `gradle :app:testDebugUnitTest` and `gradle :app:assembleDebug`. Before opening the pull request, run `python3 -I tools/ledger_vectors.py` if the batch touches the ledger. Put the check result in the pull request description once it finishes.

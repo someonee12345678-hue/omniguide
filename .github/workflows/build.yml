@@ -27,6 +27,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Shared web app tests
+        working-directory: webapp
+        run: node --test
+
+      - name: Package the LG webOS app (.ipk)
+        run: |
+          rm -rf build-web && mkdir -p build-web/app build-web/out
+          (cd webapp && cp -r index.html appinfo.json icon.png largeIcon.png src ../build-web/app/)
+          npx --yes @webos-tools/cli@3.2.6 ares-package build-web/app -o build-web/out
+          cd build-web/out && for f in *.ipk; do cp "$f" OmniGuide_Latest.ipk; done && sha256sum OmniGuide_Latest.ipk | tee OmniGuide_Latest.ipk.sha256 && ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omniguide-webos-${{ github.run_number }}
+          path: build-web/out/OmniGuide_Latest.ipk*
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
@@ -62,6 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-debug.apk.sha256 \
+          cp app/build/outputs/apk/debug/app-debug.apk OmniGuide_Latest.apk && sha256sum OmniGuide_Latest.apk > OmniGuide_Latest.apk.sha256
+          gh release create latest OmniGuide_Latest.apk OmniGuide_Latest.apk.sha256 build-web/out/OmniGuide_Latest.ipk build-web/out/OmniGuide_Latest.ipk.sha256 \
             --target "$GITHUB_SHA" --title "OmniGuide latest (build ${{ github.run_number }})" \
-            --notes "Built from $GITHUB_SHA. Install app-debug.apk on the phone or TV." --prerelease
+            --notes "Built from $GITHUB_SHA. OmniGuide_Latest.apk: Android phones, Android/Google TV, Fire TV. OmniGuide_Latest.ipk: LG webOS TVs (Developer Mode)." --prerelease

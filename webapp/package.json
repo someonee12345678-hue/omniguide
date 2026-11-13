@@ -1,0 +1,8 @@
+{
+  "name": "omniguide-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OmniGuide shared app: runs on LG webOS, in any browser, and inside the Android app.",
+  "scripts": { "test": "node --test" }
+}
