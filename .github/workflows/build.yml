@@ -51,6 +51,10 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: US proxy tests (when present)
+        run: |
+          if [ -d proxy ]; then python3 -I -m unittest discover -s proxy -p "test_*.py" -v; else echo "no proxy yet"; fi
+
       - name: Ledger hash vectors (Python reference)
         run: python3 -I tools/ledger_vectors.py
 
