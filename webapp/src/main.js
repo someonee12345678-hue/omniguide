@@ -2,6 +2,8 @@
 // guide, player and remote-control navigation as modules in this folder.
 import { validateSourceChannel } from './channels.js';
 import { renderGrid } from './grid_view.js';
+import { dedupeChannels, filterForRegion } from './channels.js';
+import { createLedgerStore, recover } from './state.js';
 
 export const APP_VERSION = '0.1.0';
 
@@ -33,10 +35,37 @@ export const DEMO_CHANNELS = Object.freeze([
   { source: 'samsung', sourceChannelId: 'demo-24', name: 'Example Fashion One', number: 124, logoUrl: 'https://example.com/logo24.png', groups: ['Demo'], streamUrl: 'https://example.com/demo24.m3u8', region: 'CA', quality: 'hd', drm: false, epgId: '', nowTitle: 'Style Week' },
 ].map(validateSourceChannel));
 
+// OG-6-05: the order the app starts in.
+export function startupSteps() {
+  return ['recover', 'load_sources', 'dedupe', 'region_filter', 'show_grid', 'app_start'];
+}
+
+export async function start({ storage, nowMs = Date.now(), render, remoteDaysFn, sources = DEMO_CHANNELS, region = 'CA' }) {
+  const store = createLedgerStore(storage, 'app');
+  const { state } = await recover(store, remoteDaysFn, nowMs);
+  const records = sources;
+  const groups = dedupeChannels(records);
+  const shown = [];
+  for (const g of groups) {
+    const { kept } = filterForRegion(g.sources, region);
+    if (kept.length) shown.push({ key: g.key, record: kept[0] });
+  }
+  const found = shown.findIndex((g) => g.key === state.lastChannelKey);
+  render(shown.map((g) => g.record), found >= 0 ? found : 0, state);
+  await store.append({ kind: 'app_start', summary: 'App started', keywords: ['startup'], nowMs });
+  return { state, shown: shown.length };
+}
+
 if (typeof document !== 'undefined') {
   const root = document.getElementById('app');
   if (root) {
     root.style.padding = '0';
-    renderGrid(root, DEMO_CHANNELS, 0, () => {});
+    let storage = { getItem: () => null, setItem: () => {} };
+    try {
+      if (typeof localStorage !== 'undefined') storage = localStorage;
+    } catch {
+      // storage blocked: run without saving
+    }
+    start({ storage, render: (channels, focus) => renderGrid(root, channels, focus, () => {}) });
   }
 }
