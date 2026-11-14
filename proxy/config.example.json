@@ -1,0 +1,15 @@
+{
+  "key_sha256": "REPLACE_WITH_SHA256_OF_YOUR_KEY_AS_64_HEX_CHARACTERS_0000000000000000",
+  "allowed_host_suffixes": [
+    "roku.com",
+    "samsung.com",
+    "samsungcloud.tv",
+    "lg.com",
+    "lgchannels.com",
+    "tcl.com",
+    "vizio.com",
+    "vidaa.com"
+  ],
+  "listen_port": 8080,
+  "max_requests_per_minute": 600
+}

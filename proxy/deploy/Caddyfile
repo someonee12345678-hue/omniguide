@@ -1,0 +1,5 @@
+# Reference copy. deploy/cloud-init.sh writes this file on the VM with the VM's public address filled in.
+# Example: 203-0-113-7.sslip.io is the VM address 203.0.113.7 with dots turned into dashes.
+PUBLIC_HOST_WITH_DASHES.sslip.io {
+	reverse_proxy 127.0.0.1:8080
+}
