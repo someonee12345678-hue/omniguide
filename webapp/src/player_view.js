@@ -5,6 +5,8 @@ import { keyToAction } from './navigation.js';
 import {
   nextFallback, streamEventPayload, volumeRamp, STALL_TIMEOUT_MS, VOLUME_RAMP_DB, VOLUME_RAMP_MS,
 } from './player.js';
+import { attributionText } from './attribution.js';
+import { decideRecovery, blackScreenSuspected } from './recovery.js';
 import { playbackReducer, classifyFailure, liveEdgeTarget, fellBehindLiveEdge, warmNeighbours } from './playback_state.js';
 
 const INFO_MS = 4000;
@@ -40,9 +42,18 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
   retryButton.textContent = 'Retry';
   retryButton.style.display = 'none';
   overlay.append(doc.createElement('div'), retryButton);
-  container.append(video, overlay, info);
+  // OG-11-02: source credit, bottom-right, for the whole time a stream plays.
+  const credit = doc.createElement('div');
+  credit.style.cssText = `position:absolute;right:12px;bottom:12px;padding:4px 8px;background:rgba(0,0,0,.5);color:#fff;font-size:${options.isTv === false ? 12 : 18}px;pointer-events:none;z-index:1;`;
+  const refreshButton = doc.createElement('button');
+  refreshButton.textContent = 'Refresh stream';
+  refreshButton.style.cssText = 'margin-left:16px;';
+  container.append(video, overlay, info, credit);
   let ui = { status: 'loading' };
   let jumped = false;
+  let resets = {};
+  let samples = [];
+  let sampler = null;
 
   function setUi(event) {
     ui = playbackReducer(ui, event);
@@ -67,10 +78,31 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
     warmNeighbours(options.channels, options.index, options.fetchFn || ((u) => fetch(u))).catch(() => {});
   }
 
+  function showCredit() {
+    try { credit.textContent = attributionText(current); } catch (e) { credit.textContent = ''; }
+  }
+
+  // OG-11-04: pause, remove src, load(), wait 500 ms, set the same URL, play(). A failed play() counts as an error.
+  function resetPlayer() {
+    clearStall();
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    setTimeout(() => {
+      if (stopped) return;
+      video.src = current.url;
+      video.play().catch(() => onTrouble('error'));
+      armStall();
+    }, 500);
+  }
+
   function showInfo() {
     const nn = current.nowNext || {};
-    info.textContent = [current.channelName, nn.now && `Now: ${nn.now.title}`, nn.next && `Next: ${nn.next.title}`]
+    let credited = '';
+    try { credited = attributionText(current); } catch (e) { credited = ''; }
+    info.textContent = [current.channelName, credited, nn.now && `Now: ${nn.now.title}`, nn.next && `Next: ${nn.next.title}`]
       .filter(Boolean).join('  |  ');
+    info.append(refreshButton);
     info.style.display = 'block';
     clearTimeout(infoTimer);
     infoTimer = setTimeout(() => { info.style.display = 'none'; }, INFO_MS);
@@ -88,6 +120,9 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
 
   function load(p) {
     current = p;
+    resets = {};
+    samples = [];
+    showCredit();
     video.src = p.url;
     const v = options.getVolume ? options.getVolume(p.channelKey) : 1;
     video.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
@@ -116,6 +151,15 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
   function onTrouble(why) {
     if (stopped) return;
     clearStall();
+    const code = why === 'black_screen' ? 'black_screen' : (why === 'error' && video.error ? video.error.code : why);
+    const key = `${current.source}:${current.sourceChannelId}`;
+    const left = (current.fallbacks || []).length;
+    if (decideRecovery(code, { resetsForThisSource: resets[key] || 0, fallbacksLeft: left }) === 'reset') {
+      resets[key] = (resets[key] || 0) + 1;
+      log('Stream reset after ' + why, current, 'source_reset');
+      resetPlayer();
+      return;
+    }
     try {
       const r = nextFallback(current, current.url, health, now());
       health = r.health;
@@ -132,6 +176,14 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
   video.addEventListener('stalled', () => { setUi({ type: 'stalled' }); armStall(); });
   video.addEventListener('waiting', () => { setUi({ type: 'waiting' }); armStall(); });
   video.addEventListener('playing', () => { clearStall(); setUi({ type: 'playing' }); });
+  refreshButton.addEventListener('click', () => { log('Stream refreshed', current, 'source_reset'); resetPlayer(); });
+  // OG-11-05: a sample every 2 s while playing.
+  sampler = setInterval(() => {
+    if (stopped || video.paused || ui.status !== 'playing') { samples = []; return; }
+    samples.push({ atMs: now(), currentTime: video.currentTime, videoWidth: video.videoWidth, readyState: video.readyState });
+    samples = samples.slice(-6);
+    if (blackScreenSuspected(samples)) { samples = []; onTrouble('black_screen'); }
+  }, 2000);
   video.addEventListener('loadedmetadata', () => { if (!jumped) { jumped = true; jumpToLiveEdge(); } });
   video.addEventListener('timeupdate', () => {
     const r = video.seekable;
@@ -162,6 +214,7 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
     stop() {
       if (stopped) return;
       stopped = true;
+      clearInterval(sampler);
       clearStall();
       clearTimeout(infoTimer);
       rampTimers.forEach(clearTimeout);
