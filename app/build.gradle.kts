@@ -56,6 +56,15 @@ android {
     }
 }
 
+// OG-10-01: the shared web app is copied into the app's assets at build time (tests and package.json are not copied).
+val bundleWebApp by tasks.registering(Copy::class) {
+    from(rootProject.file("webapp")) {
+        include("index.html", "src/**", "*.png")
+    }
+    into(layout.projectDirectory.dir("src/main/assets/web"))
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(bundleWebApp) }
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -74,6 +83,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation(libs.cast.framework)
     implementation(libs.mediarouter)
     implementation(libs.media3.exoplayer)
