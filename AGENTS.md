@@ -10,7 +10,7 @@ OmniGuide is an Android app (Kotlin, Jetpack Compose, phone + Android TV). The C
 4. **Tests only grow.** Every batch adds JVM unit tests under `app/src/test/` that check real behaviour: one normal-use test and one bad-input test per instruction. Never remove or weaken a test.
 5. **The log rules in `docs/specs/Security.json` are fixed.** Hashes must keep matching `tools/ledger_vectors.py`.
 6. **No secrets or personal details**: no keys, tokens, keystores, real names, emails or phone numbers. Made-up data only in tests.
-7. **No region-lock workarounds, no proxies, no DRM or sign-in bypass.** Only channels and titles a service offers in Canada through feeds it publishes.
+7. **No DRM or sign-in bypass, no ad stripping.** Canadian channels play directly. US-only channels may play through the owner's own US proxy (`proxy/`, batches OG-15 and OG-16; owner's decision 2026-11-13 17:45), only when he turns on "Enable US Content Access". The proxy is locked with a key, only fetches from the services' own hosts, and is never open to the public.
 8. **No new dependency** unless the batch wording names it.
 
 ## The shared web app (`webapp/`)
