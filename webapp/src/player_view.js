@@ -5,6 +5,7 @@ import { keyToAction } from './navigation.js';
 import {
   nextFallback, streamEventPayload, volumeRamp, STALL_TIMEOUT_MS, VOLUME_RAMP_DB, VOLUME_RAMP_MS,
 } from './player.js';
+import { playbackReducer, classifyFailure, liveEdgeTarget, fellBehindLiveEdge, warmNeighbours } from './playback_state.js';
 
 const INFO_MS = 4000;
 const RAMP_STEP_MS = 100;
@@ -15,7 +16,7 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
   const now = options.now || (() => Date.now());
   const log = (summary, current, event) => {
     try {
-      ledgerAppend('stream_event', summary, streamEventPayload(current, event));
+      ledgerAppend('stream_event', summary, { ...streamEventPayload(current, event), atMs: now() });
     } catch (e) { /* the log must never stop the picture */ }
   };
   let health = options.health || {};
@@ -33,7 +34,38 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
   video.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;background:#000;object-fit:contain;';
   const info = doc.createElement('div');
   info.style.cssText = 'position:absolute;left:0;right:0;bottom:0;padding:16px 24px;background:rgba(0,0,0,.6);color:#fff;display:none;';
-  container.append(video, info);
+  const overlay = doc.createElement('div');
+  overlay.style.cssText = 'position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;color:#fff;font-size:28px;text-align:center;';
+  const retryButton = doc.createElement('button');
+  retryButton.textContent = 'Retry';
+  retryButton.style.display = 'none';
+  overlay.append(doc.createElement('div'), retryButton);
+  container.append(video, overlay, info);
+  let ui = { status: 'loading' };
+  let jumped = false;
+
+  function setUi(event) {
+    ui = playbackReducer(ui, event);
+    const text = overlay.firstChild;
+    if (ui.status === 'loading') text.textContent = 'Connecting...';
+    else if (ui.status === 'buffering') text.textContent = 'Buffering...';
+    else if (ui.status === 'error') text.textContent = ui.message;
+    overlay.style.display = ui.status === 'playing' ? 'none' : 'flex';
+    retryButton.style.display = ui.status === 'error' && ui.canRetry ? 'inline-block' : 'none';
+    if (ui.status === 'error' && ui.canRetry) retryButton.focus();
+  }
+
+  function jumpToLiveEdge() {
+    const r = video.seekable;
+    if (!r || r.length === 0) return;
+    const t = liveEdgeTarget(r.start(0), r.end(r.length - 1));
+    if (t !== null) video.currentTime = t;
+  }
+
+  function warm() {
+    if (!options.channels || !Number.isInteger(options.index)) return;
+    warmNeighbours(options.channels, options.index, options.fetchFn || ((u) => fetch(u))).catch(() => {});
+  }
 
   function showInfo() {
     const nn = current.nowNext || {};
@@ -60,7 +92,10 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
     const v = options.getVolume ? options.getVolume(p.channelKey) : 1;
     video.volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
     video.play().catch(() => {});
+    jumped = false;
+    setUi({ type: 'start' });
     armStall();
+    warm();
   }
 
   // Ramp the sound down 6 dB over 2 seconds, then switch.
@@ -87,14 +122,22 @@ export function startPlayer(container, plan, ledgerAppend, options = {}) {
       switchTo(r.plan, `Stream switched after ${why}`, 'source_switch');
     } catch (e) {
       log('All sources failed', current, 'all_failed');
+      const f = classifyFailure({ mediaErrorCode: video.error ? video.error.code : undefined, online: options.online ? options.online() : true, service: current.source });
+      setUi({ type: 'error', code: video.error ? video.error.code : null, message: f.message, canRetry: true });
       if (options.onExhausted) options.onExhausted(e);
     }
   }
 
   video.addEventListener('error', () => onTrouble('error'));
-  video.addEventListener('stalled', armStall);
-  video.addEventListener('waiting', armStall);
-  video.addEventListener('playing', clearStall);
+  video.addEventListener('stalled', () => { setUi({ type: 'stalled' }); armStall(); });
+  video.addEventListener('waiting', () => { setUi({ type: 'waiting' }); armStall(); });
+  video.addEventListener('playing', () => { clearStall(); setUi({ type: 'playing' }); });
+  video.addEventListener('loadedmetadata', () => { if (!jumped) { jumped = true; jumpToLiveEdge(); } });
+  video.addEventListener('timeupdate', () => {
+    const r = video.seekable;
+    if (r && r.length && fellBehindLiveEdge(video.currentTime, r.end(r.length - 1))) jumpToLiveEdge();
+  });
+  retryButton.addEventListener('click', () => { setUi({ type: 'retry' }); load(current); });
   video.addEventListener('volumechange', () => {
     if (options.setVolume && rampTimers.length === 0) options.setVolume(current.channelKey, video.volume);
   });
