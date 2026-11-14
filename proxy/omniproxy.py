@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -25,6 +26,11 @@ MAX_REDIRECTS = 3
 CHUNK = 64 * 1024
 MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
 ALLOWED_PORTS = (80, 443)
+SYNC_MAX_BYTES = 64 * 1024
+SYNC_MAX_ITEMS = 50
+SYNC_KINDS = ("channel", "title", "episode")
+SYNC_DEVICES = ("phone", "tv", "browser")
+DEFAULT_RESUME_PATH = "/var/lib/omniproxy/resume.json"
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -208,8 +214,65 @@ def default_fetch(url, timeout=FETCH_TIMEOUT_S):
         return e.code, e.headers, e
 
 
+# OG-17-01: the resume list the app keeps in step across devices.
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def check_sync_body(raw):
+    """Parse and check a /sync body. Returns the clean {"items": [...]} dict or raises ValueError."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > SYNC_MAX_BYTES:
+        raise ValueError("body too large")
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("not JSON")
+    if not isinstance(obj, dict) or not isinstance(obj.get("items"), list):
+        raise ValueError("needs items list")
+    if len(obj["items"]) > SYNC_MAX_ITEMS:
+        raise ValueError("too many items")
+    clean = []
+    for it in obj["items"]:
+        if not isinstance(it, dict):
+            raise ValueError("bad item")
+        if not isinstance(it.get("key"), str) or not it["key"] or not isinstance(it.get("label"), str):
+            raise ValueError("bad key or label")
+        if it.get("kind") not in SYNC_KINDS or it.get("device") not in SYNC_DEVICES:
+            raise ValueError("bad kind or device")
+        if not _num(it.get("positionS")) or it["positionS"] < 0 or not _num(it.get("watchedAtMs")) or it["watchedAtMs"] < 0:
+            raise ValueError("bad position or time")
+        row = {k: it[k] for k in ("key", "kind", "positionS", "watchedAtMs", "device", "label")}
+        if "durationS" in it:
+            if not _num(it["durationS"]) or it["durationS"] < 0:
+                raise ValueError("bad duration")
+            row["durationS"] = it["durationS"]
+        clean.append(row)
+    return {"items": clean}
+
+
+def read_resume(path):
+    try:
+        with open(path, "rb") as f:
+            return check_sync_body(f.read())
+    except (OSError, ValueError):
+        return {"items": []}
+
+
+def write_resume_atomic(path, data):
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    tmp = f"{path}.tmp{os.getpid()}.{threading.get_ident()}"
+    with open(tmp, "wb") as f:
+        f.write(json.dumps(data).encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 class ProxyState:
-    def __init__(self, config, resolve=default_resolve, fetch=default_fetch, clock=time.monotonic):
+    def __init__(self, config, resolve=default_resolve, fetch=default_fetch, clock=time.monotonic, resume_path=DEFAULT_RESUME_PATH):
+        self.resume_path = resume_path
+        self.sync_lock = threading.Lock()
         self.config = config
         self.resolve = resolve
         self.fetch = fetch
@@ -249,7 +312,7 @@ def make_handler(state):
         def do_OPTIONS(self):
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "*")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -265,6 +328,8 @@ def make_handler(state):
             parts = urlsplit(self.path)
             if parts.path == "/health":
                 return self._json(200, {"ok": True, "version": VERSION, "upstream_ms": state.upstream_ms})
+            if parts.path == "/sync":
+                return self._sync_get(parts)
             if parts.path != "/hls":
                 return self._json(404, {"error": "not found"})
             if not state.limiter.allow(self._client()):
@@ -322,6 +387,46 @@ def make_handler(state):
             except (BrokenPipeError, ConnectionResetError):
                 state.log(host, 499)
 
+        def _sync_key_ok(self, parts):
+            if not state.limiter.allow(self._client()):
+                self._json(429, {"error": "too many requests"})
+                return False
+            q = parse_qs(parts.query)
+            if not key_ok((q.get("k") or [""])[0], state.config["key_sha256"]):
+                self._json(403, {"error": "bad key"})
+                return False
+            return True
+
+        def _sync_get(self, parts):
+            if not self._sync_key_ok(parts):
+                return
+            with state.sync_lock:
+                data = read_resume(state.resume_path)
+            self._json(200, data)
+
+        def do_PUT(self):
+            parts = urlsplit(self.path)
+            if parts.path != "/sync":
+                return self._json(404, {"error": "not found"})
+            if not self._sync_key_ok(parts):
+                return
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self._json(400, {"error": "bad body", "reason": "needs Content-Length"})
+            if length < 0 or length > SYNC_MAX_BYTES:
+                return self._json(400, {"error": "bad body", "reason": "body too large"})
+            try:
+                data = check_sync_body(self.rfile.read(length))
+            except ValueError as e:
+                return self._json(400, {"error": "bad body", "reason": str(e)})
+            try:
+                with state.sync_lock:
+                    write_resume_atomic(state.resume_path, data)
+            except OSError:
+                return self._json(500, {"error": "could not save"})
+            self._json(200, {"ok": True, "items": len(data["items"])})
+
         def _proxy_base(self):
             host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "localhost"
             proto = self.headers.get("X-Forwarded-Proto") or "http"
@@ -330,13 +435,13 @@ def make_handler(state):
         def _refuse_method(self):
             self._json(405, {"error": "method not allowed"})
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse_method
+        do_POST = do_DELETE = do_PATCH = do_HEAD = _refuse_method
 
     return Handler
 
 
-def make_server(config, resolve=default_resolve, fetch=default_fetch, host="127.0.0.1", port=None, clock=time.monotonic):
-    state = ProxyState(config, resolve, fetch, clock)
+def make_server(config, resolve=default_resolve, fetch=default_fetch, host="127.0.0.1", port=None, clock=time.monotonic, resume_path=DEFAULT_RESUME_PATH):
+    state = ProxyState(config, resolve, fetch, clock, resume_path)
     server = ThreadingHTTPServer((host, config["listen_port"] if port is None else port), make_handler(state))
     server.daemon_threads = True
     server.state = state
